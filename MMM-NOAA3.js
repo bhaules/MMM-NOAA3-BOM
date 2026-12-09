@@ -236,6 +236,7 @@ Module.register("MMM-NOAA3", {
             return;
         }
         this.current = data;
+        this.lastGood = Date.now();
         var weather = this.current.current;
         icon = weather.icon;
         sunset = this.srss.sunset;
@@ -366,6 +367,20 @@ Module.register("MMM-NOAA3", {
             var wind_kph = Math.round(current.wind_kph);
         }
         //console.log('this is from NOAA3 '+weather);
+        // Say so clearly when the data is not from BOM, or when nothing has been updated for 3 hours
+        var notice = "";
+        if (this.lastGood && Date.now() - this.lastGood > 3 * 60 * 60 * 1000) {
+            notice = "&#9888; NOT UPDATED SINCE " + moment(this.lastGood).format(config.timeFormat == 12 ? "ddd h:mm a" : "ddd HH:mm");
+        } else if (this.config.provider === "bom" && this.current.source && this.current.source !== "BOM") {
+            notice = "&#9888; BOM DOWN &middot; " + this.current.source.toUpperCase();
+        }
+        if (notice) {
+            var noticeDiv = document.createElement("div");
+            noticeDiv.setAttribute("style", "background:#FFB300; color:#000; font-size:15px; font-weight:bold; line-height:22px; text-align:center; border-radius:4px; margin-bottom:6px; white-space:nowrap;");
+            noticeDiv.innerHTML = notice;
+            wrapper.appendChild(noticeDiv);
+        }
+
         var cweat = document.createElement("div");
         cweat.classList.add("small", "bright", "floatl");
         cweat.style.maxWidth = "55%"; // long text ("Windy. Mostly sunny") wraps instead of pushing the icon off screen

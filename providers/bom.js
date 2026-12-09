@@ -2,6 +2,7 @@ const moment = require('moment');
 const https = require('https');
 const fs = require('fs');
 const path = require('path');
+const openMeteo = require('./openmeteo.js');
 
 // BOM drops today's minimum once it has passed (temp_min: null), but earlier forecasts had it.
 // Remember each day's minimum so "Today" can still show it (kept in a file to survive restarts).
@@ -15,7 +16,7 @@ function saveMinCache(cache) {
 
 function httpsGet(url) {
     return new Promise((resolve, reject) => {
-        https.get(url, { headers: { 'User-Agent': 'Mozilla/5.0 (MMM-NOAA3 MagicMirror Module)' } }, (res) => {
+        const req = https.get(url, { timeout: 15000, headers: { 'User-Agent': 'Mozilla/5.0 (MMM-NOAA3 MagicMirror Module)' } }, (res) => {
             let data = '';
             res.on('data', chunk => data += chunk);
             res.on('end', () => {
@@ -30,6 +31,7 @@ function httpsGet(url) {
                 }
             });
         }).on('error', reject);
+        req.on('timeout', () => req.destroy(new Error('timeout')));
     });
 }
 
@@ -98,11 +100,31 @@ const provider = {
                 })
             ]);
 
-            return this.parseWeatherData(obsData, forecastData, hourlyData);
+            return Object.assign(this.parseWeatherData(obsData, forecastData, hourlyData), { source: "BOM" });
         } catch (error) {
-            console.log("BOM Weather Data Error:", error.message);
-            return null;
+            console.log("BOM Weather Data Error:", error.message, "- using Open-Meteo");
+            const fallback = await this.fetchOpenMeteo();
+            return fallback ? fallback.weather : null;
         }
+    },
+
+    // Fallback while BOM fails (its API has answered 403 to everyone since 2026-12-09). BOM is still tried first
+    // at every update, so the module goes back to it by itself. Weather and sunrise/sunset share one request.
+    fetchOpenMeteo: function () {
+        const { userlat: lat, userlon: lon } = this.config;
+        if (!lat || !lon) {
+            console.log("Open-Meteo fallback needs userlat and userlon in the config");
+            return Promise.resolve(null);
+        }
+        if (!this.omRequest || Date.now() - this.omRequest.at > 60 * 1000) {
+            this.omRequest = {
+                at: Date.now(),
+                data: httpsGet(openMeteo.url(lat, lon))
+                    .then(json => openMeteo.parse(json, this.config.timeFormat))
+                    .catch(err => { console.log("Open-Meteo Error:", err.message); return null; })
+            };
+        }
+        return this.omRequest.data;
     },
 
     fetchAirQuality: async function () {
@@ -158,11 +180,11 @@ const provider = {
                     };
                 }
             }
-            return { sunrise: moment().format("YYYY-MM-DDTHH:mm:ss+00:00"), sunset: moment().format("YYYY-MM-DDTHH:mm:ss+00:00"), day_length: 0 };
-
+            throw new Error("no sunrise/sunset in the forecast");
         } catch (error) {
-            console.log("BOM Sunrise-Sunset Data Error:", error.message);
-            return { sunrise: moment().format("YYYY-MM-DDTHH:mm:ss+00:00"), sunset: moment().format("YYYY-MM-DDTHH:mm:ss+00:00"), day_length: 0 };
+            console.log("BOM Sunrise-Sunset Data Error:", error.message, "- using Open-Meteo");
+            const fallback = await this.fetchOpenMeteo();
+            return fallback ? fallback.srss : null; // null: the front end keeps the last good times
         }
     },
 
