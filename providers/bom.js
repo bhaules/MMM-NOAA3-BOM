@@ -3,6 +3,7 @@ const https = require('https');
 const fs = require('fs');
 const path = require('path');
 const openMeteo = require('./openmeteo.js');
+const haBom = require('./ha.js');
 
 // BOM drops today's minimum once it has passed (temp_min: null), but earlier forecasts had it.
 // Remember each day's minimum so "Today" can still show it (kept in a file to survive restarts).
@@ -83,6 +84,27 @@ const provider = {
     },
 
     fetchWeatherData: async function () {
+        // With haUrl + haToken set, BOM data comes from Home Assistant's BOM integration (BOM's old API,
+        // used below, has answered 403 since 2026-12-09). Open-Meteo stays the fallback.
+        if (this.config.haUrl && this.config.haToken) {
+            try {
+                const minCache = loadMinCache();
+                Object.keys(minCache).forEach(d => { if (d < moment().format('YYYY-MM-DD')) delete minCache[d]; });
+                const data = await haBom.fetchWeather(this.config, minCache);
+                saveMinCache(minCache);
+                // HA's BOM weather has no feels-like temperature: take Open-Meteo's (modelled) if it answers.
+                const om = await this.fetchOpenMeteo();
+                if (om && om.weather) {
+                    data.current.feels_like_c = om.weather.current.feels_like_c;
+                    data.current.feels_like_f = om.weather.current.feels_like_f;
+                }
+                return data;
+            } catch (error) {
+                console.log("BOM via Home Assistant Error:", error.message, "- using Open-Meteo");
+                const fallback = await this.fetchOpenMeteo();
+                return fallback ? fallback.weather : null;
+            }
+        }
         if (!this.geohash) return null;
 
         const obsUrl = `https://api.weather.bom.gov.au/v1/locations/${this.geohash}/observations`;
@@ -158,6 +180,12 @@ const provider = {
         if (!this.geohash) return null;
 
         const forecastUrl = `https://api.weather.bom.gov.au/v1/locations/${this.geohash}/forecasts/daily`;
+
+        // Sunrise/sunset is the same from any source: with HA set up, skip BOM's dead old API.
+        if (this.config.haUrl && this.config.haToken) {
+            const om = await this.fetchOpenMeteo();
+            return om ? om.srss : null;
+        }
 
         try {
             const data = await httpsGet(forecastUrl);
